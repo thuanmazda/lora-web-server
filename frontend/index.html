@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Giám sát Hành trình LoRa 433 MHz | Hộp đen 15s</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f172a'/%3E%3Cpath d='M16 6l8 18-8-4-8 4z' fill='%2310b981'/%3E%3C/svg%3E" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+    crossorigin=""
+  />
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+    crossorigin=""
+  ></script>
+  <style>
+    .vehicle-dot-wrapper,
+    .trail-arrow-wrapper {
+      background: transparent;
+      border: none;
+    }
+    .vehicle-heading-badge {
+      width: 34px;
+      height: 34px;
+      border-radius: 9999px;
+      border: 2.5px solid #ffffff;
+      box-shadow: 0 3px 10px rgba(15, 23, 42, 0.45);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: background-color 0.25s ease;
+    }
+    .vehicle-heading-arrow {
+      width: 18px;
+      height: 18px;
+      transition: transform 0.35s ease;
+    }
+    .gateway-marker {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      background: #1d4ed8;
+      color: #ffffff;
+      font-size: 11px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border: 2px solid #ffffff;
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.45);
+    }
+  </style>
+</head>
+<body class="bg-slate-100 text-slate-800 h-screen flex flex-col overflow-hidden">
+  <!-- Header -->
+  <header class="h-[60px] shrink-0 bg-slate-900 text-white px-3 sm:px-4 shadow-sm flex items-center justify-between gap-2 z-30">
+    <div class="flex items-center gap-2.5 min-w-0">
+      <button
+        id="btn-toggle-sidebar"
+        type="button"
+        aria-label="Mở bảng điều khiển"
+        class="lg:hidden inline-flex items-center justify-center w-9 h-9 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 shrink-0"
+      >
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16" />
+        </svg>
+      </button>
+      <div class="hidden sm:flex w-9 h-9 rounded-lg bg-emerald-500/20 border border-emerald-400/40 items-center justify-center text-emerald-300 font-bold text-xs shrink-0">
+        LoRa
+      </div>
+      <div class="min-w-0">
+        <h1 class="text-sm sm:text-base font-semibold leading-tight truncate">
+          Hộp đen Giám sát Hành trình LoRa 433 MHz
+        </h1>
+        <p class="text-[11px] text-slate-300 truncate" id="header-session-info">
+          Đang tải cấu hình Gateway...
+        </p>
+      </div>
+    </div>
+
+    <div class="flex items-center gap-2 shrink-0">
+      <span
+        id="ws-status"
+        class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-amber-500/20 text-amber-200 border border-amber-400/30"
+      >
+        <span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
+        <span class="hidden sm:inline">Đang kết nối...</span>
+      </span>
+      <a
+        href="/admin"
+        class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs sm:text-sm font-medium transition"
+      >
+        Quản trị RF
+      </a>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <main class="flex-1 flex relative overflow-hidden">
+    <!-- Mobile Drawer Backdrop -->
+    <div
+      id="sidebar-backdrop"
+      class="fixed inset-0 top-[60px] bg-slate-900/50 z-[850] hidden lg:hidden"
+    ></div>
+
+    <!-- Collapsible Sidebar -->
+    <aside
+      id="sidebar"
+      class="fixed inset-y-0 top-[60px] left-0 z-[900] w-[88vw] max-w-[395px] bg-white border-r border-slate-200 flex flex-col transform -translate-x-full transition-transform duration-200 lg:static lg:inset-auto lg:w-[395px] lg:translate-x-0 lg:z-10 shadow-xl lg:shadow-none"
+    >
+      <!-- Mobile Drawer Header -->
+      <div class="lg:hidden flex items-center justify-between px-4 py-2.5 border-b border-slate-200 bg-slate-50">
+        <span class="text-xs font-semibold uppercase tracking-wide text-slate-600">
+          Bảng điều khiển Hộp đen
+        </span>
+        <button
+          id="btn-close-sidebar"
+          type="button"
+          class="px-2.5 py-1 rounded-md text-xs font-medium bg-slate-200 hover:bg-slate-300 text-slate-700"
+        >
+          Thu gọn
+        </button>
+      </div>
+
+      <!-- Mode Tabs -->
+      <div class="grid grid-cols-2 border-b border-slate-200 bg-slate-50 shrink-0">
+        <button
+          id="btn-tab-live"
+          type="button"
+          class="py-2.5 px-3 text-xs font-semibold border-b-2 border-blue-600 text-blue-700 bg-white transition"
+        >
+          Giám sát trực tuyến
+        </button>
+        <button
+          id="btn-tab-history"
+          type="button"
+          class="py-2.5 px-3 text-xs font-semibold border-b-2 border-transparent text-slate-500 hover:text-slate-700 transition"
+        >
+          Lịch sử &amp; Phát lại
+        </button>
+      </div>
+
+      <!-- TAB 1: Live Monitoring & Black-box HUD -->
+      <div id="panel-live" class="flex-1 overflow-y-auto divide-y divide-slate-200">
+        <!-- Live Telemetry HUD for Selected Vehicle -->
+        <section id="live-hud" class="p-4 bg-slate-50/70 space-y-3">
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Hộp đen trực tuyến (15s/gói)
+              </div>
+              <div id="hud-vehicle-title" class="text-sm font-bold text-slate-900">
+                Chưa chọn phương tiện
+              </div>
+            </div>
+            <span
+              id="hud-cycle-badge"
+              class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-200 text-slate-600"
+            >
+              Chờ dữ liệu
+            </span>
+          </div>
+
+          <!-- 1-second Elapsed Timer + Cycle Progress Bar -->
+          <div class="bg-white rounded-xl border border-slate-200 p-2.5 space-y-1.5">
+            <div class="flex items-center justify-between text-xs">
+              <span class="text-slate-500">Nhịp gói tin cuối:</span>
+              <strong id="hud-elapsed" class="font-mono text-slate-800">--</strong>
+            </div>
+            <div class="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+              <div
+                id="hud-cycle-bar"
+                class="h-full bg-emerald-500 transition-all duration-300"
+                style="width: 0%"
+              ></div>
+            </div>
+            <div class="flex items-center justify-between text-[10px] text-slate-400">
+              <span>0s (Chuẩn 15s)</span>
+              <span>18s (Trễ)</span>
+              <span id="hud-timeout-label">45s (Mất sóng)</span>
+            </div>
+          </div>
+
+          <!-- 6 Live Telemetry KPIs -->
+          <div class="grid grid-cols-2 gap-2 text-xs">
+            <div class="bg-white rounded-xl border border-slate-200 p-2.5">
+              <div class="text-[11px] text-slate-400">Vận tốc tức thời</div>
+              <div id="hud-speed" class="text-base font-bold text-slate-900">0.0 km/h</div>
+            </div>
+            <div class="bg-white rounded-xl border border-slate-200 p-2.5">
+              <div class="text-[11px] text-slate-400">Vận tốc TB hôm nay</div>
+              <div id="hud-avg-speed" class="text-base font-bold text-slate-900">0.0 km/h</div>
+            </div>
+            <div class="bg-white rounded-xl border border-slate-200 p-2.5">
+              <div class="text-[11px] text-slate-400">Quãng đường hôm nay</div>
+              <div id="hud-distance" class="text-base font-bold text-blue-700">0.000 km</div>
+            </div>
+            <div class="bg-white rounded-xl border border-slate-200 p-2.5">
+              <div class="text-[11px] text-slate-400">Hướng di chuyển</div>
+              <div id="hud-heading" class="text-sm font-bold text-slate-800 truncate">--</div>
+            </div>
+            <div class="bg-white rounded-xl border border-slate-200 p-2.5">
+              <div class="text-[11px] text-slate-400">Số gói hôm nay</div>
+              <div id="hud-packets" class="text-sm font-bold text-slate-800">0 gói</div>
+            </div>
+            <div class="bg-white rounded-xl border border-slate-200 p-2.5">
+              <div class="text-[11px] text-slate-400">Tín hiệu RF (RSSI/SNR)</div>
+              <div id="hud-rf" class="text-sm font-bold text-slate-800">--</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Vehicle List -->
+        <section class="p-4">
+          <div class="flex items-center justify-between mb-3">
+            <h2 class="text-xs font-semibold text-slate-600 uppercase tracking-wide">
+              Danh sách phương tiện
+            </h2>
+            <span
+              id="vehicle-count"
+              class="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-medium"
+            >
+              0 xe
+            </span>
+          </div>
+
+          <div id="vehicle-list" class="space-y-2.5">
+            <p class="text-sm text-slate-400 italic">Chưa có phương tiện nào gửi tín hiệu.</p>
+          </div>
+        </section>
+      </div>
+
+      <!-- TAB 2: History & Black-Box Playback -->
+      <div id="panel-history" class="hidden flex-1 overflow-y-auto p-4 space-y-4">
+        <div class="flex items-center justify-between">
+          <h2 class="text-xs font-semibold text-slate-700 uppercase tracking-wide">
+            Tra cứu &amp; Phát lại lộ trình
+          </h2>
+          <span
+            id="mode-badge"
+            class="text-[11px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-medium"
+          >
+            Trực tuyến
+          </span>
+        </div>
+
+        <div class="space-y-2.5">
+          <div>
+            <label for="history-vehicle" class="block text-xs font-medium text-slate-600 mb-1">
+              Mã phương tiện
+            </label>
+            <select
+              id="history-vehicle"
+              class="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+            >
+              <option value="">-- Chọn xe --</option>
+            </select>
+          </div>
+
+          <div>
+            <label for="history-date" class="block text-xs font-medium text-slate-600 mb-1">
+              Ngày tra cứu (Giờ Việt Nam UTC+7)
+            </label>
+            <input
+              id="history-date"
+              type="date"
+              class="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+          </div>
+
+          <div class="flex flex-col gap-2">
+            <button
+              id="btn-load-history"
+              type="button"
+              class="w-full bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium py-2 px-3 rounded-lg transition"
+            >
+              Tải lộ trình &amp; Mở hộp đen
+            </button>
+            <button
+              id="btn-live-mode"
+              type="button"
+              class="w-full bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium py-2 px-3 rounded-lg transition hidden"
+            >
+              &larr; Quay lại Giám sát Trực tuyến (Live)
+            </button>
+          </div>
+        </div>
+
+        <!-- History Summary -->
+        <div id="history-summary" class="hidden rounded-xl bg-blue-50 border border-blue-200 p-3 text-xs space-y-1">
+          <div class="font-semibold text-blue-900" id="history-summary-title">Kết quả lộ trình</div>
+          <div class="flex justify-between text-blue-800">
+            <span>Số điểm GPS hợp lệ:</span>
+            <strong id="history-points">0</strong>
+          </div>
+          <div class="flex justify-between text-blue-800">
+            <span>Tổng gói tin trong ngày:</span>
+            <strong id="history-total-packets">0</strong>
+          </div>
+          <div class="flex justify-between text-blue-800">
+            <span>Tổng quãng đường:</span>
+            <strong id="history-distance">0 km</strong>
+          </div>
+          <div class="flex justify-between text-blue-800">
+            <span>Vận tốc TB / Tối đa:</span>
+            <strong id="history-speed-stats">0 / 0 km/h</strong>
+          </div>
+        </div>
+
+        <!-- Black-Box Playback Controls -->
+        <div id="playback-controls" class="hidden rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-3">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-semibold uppercase tracking-wide text-slate-700">
+              Phát lại hành trình
+            </span>
+            <span id="pb-step" class="text-xs font-mono font-semibold text-blue-700">0 / 0</span>
+          </div>
+
+          <!-- Timeline Slider -->
+          <div class="space-y-1">
+            <input
+              id="pb-slider"
+              type="range"
+              min="0"
+              max="0"
+              value="0"
+              class="w-full accent-blue-600 cursor-pointer"
+            />
+            <div class="flex justify-between text-[11px] font-mono text-slate-500">
+              <span id="pb-start-time">--:--:--</span>
+              <span id="pb-end-time">--:--:--</span>
+            </div>
+          </div>
+
+          <!-- Play/Pause, Reset & Speed Controls -->
+          <div class="flex items-center gap-2">
+            <button
+              id="btn-pb-play"
+              type="button"
+              class="flex-1 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold py-2 px-3 rounded-lg transition"
+            >
+              Phát
+            </button>
+            <button
+              id="btn-pb-reset"
+              type="button"
+              class="bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-semibold py-2 px-3 rounded-lg transition"
+            >
+              Đặt lại
+            </button>
+          </div>
+
+          <div class="flex items-center justify-between gap-1.5">
+            <span class="text-[11px] text-slate-500">Tốc độ phát:</span>
+            <div class="flex gap-1">
+              <button type="button" data-pb-speed="1" class="pb-speed-btn px-2 py-1 rounded text-[11px] font-semibold bg-blue-600 text-white">1x</button>
+              <button type="button" data-pb-speed="2" class="pb-speed-btn px-2 py-1 rounded text-[11px] font-semibold bg-slate-200 text-slate-700">2x</button>
+              <button type="button" data-pb-speed="5" class="pb-speed-btn px-2 py-1 rounded text-[11px] font-semibold bg-slate-200 text-slate-700">5x</button>
+              <button type="button" data-pb-speed="10" class="pb-speed-btn px-2 py-1 rounded text-[11px] font-semibold bg-slate-200 text-slate-700">10x</button>
+            </div>
+          </div>
+
+          <!-- Synced Playback Telemetry Box -->
+          <div id="playback-hud" class="bg-white rounded-xl border border-slate-200 p-3 grid grid-cols-2 gap-2 text-xs">
+            <div>
+              <div class="text-[10px] text-slate-400">Thời gian (VN)</div>
+              <div id="pb-time" class="font-mono font-bold text-slate-900">--:--:--</div>
+            </div>
+            <div>
+              <div class="text-[10px] text-slate-400">Thứ tự gói (Seq)</div>
+              <div id="pb-seq" class="font-mono font-bold text-slate-900">--</div>
+            </div>
+            <div>
+              <div class="text-[10px] text-slate-400">Vận tốc tại mốc</div>
+              <div id="pb-speed" class="font-bold text-blue-700">0.0 km/h</div>
+            </div>
+            <div>
+              <div class="text-[10px] text-slate-400">Quãng đường tích lũy</div>
+              <div id="pb-distance" class="font-bold text-emerald-700">0.000 km</div>
+            </div>
+            <div>
+              <div class="text-[10px] text-slate-400">RSSI / SNR</div>
+              <div id="pb-rf" class="font-mono font-semibold text-slate-800">--</div>
+            </div>
+            <div>
+              <div class="text-[10px] text-slate-400">Cách Gateway</div>
+              <div id="pb-gw-dist" class="font-mono font-semibold text-slate-800">--</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Map Section -->
+    <section class="flex-1 relative h-full">
+      <div id="map" class="w-full h-full z-0"></div>
+
+      <!-- Top-Right Floating Map Controls -->
+      <div class="absolute top-3 right-3 z-[500] flex flex-wrap items-center justify-end gap-1.5 max-w-[calc(100%-64px)]">
+        <div class="inline-flex rounded-lg bg-white/95 backdrop-blur shadow border border-slate-200 p-0.5 text-xs">
+          <button
+            id="btn-color-speed"
+            type="button"
+            class="px-2.5 py-1 rounded-md font-medium bg-blue-600 text-white transition"
+          >
+            Màu Vận tốc
+          </button>
+          <button
+            id="btn-color-rssi"
+            type="button"
+            class="px-2.5 py-1 rounded-md font-medium text-slate-700 hover:bg-slate-100 transition"
+          >
+            Màu RSSI
+          </button>
+        </div>
+
+        <button
+          id="btn-toggle-waypoints"
+          type="button"
+          class="px-2.5 py-1.5 rounded-lg bg-blue-600 text-white shadow border border-blue-700 text-xs font-medium transition"
+        >
+          Mốc 15s: Bật
+        </button>
+
+        <button
+          id="btn-toggle-follow"
+          type="button"
+          class="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white shadow border border-emerald-700 text-xs font-medium transition"
+        >
+          Bám xe: Bật
+        </button>
+
+        <button
+          id="btn-fit-bounds"
+          type="button"
+          class="px-2.5 py-1.5 rounded-lg bg-white/95 hover:bg-slate-50 text-slate-700 shadow border border-slate-200 text-xs font-medium transition"
+        >
+          Toàn hành trình
+        </button>
+      </div>
+
+      <!-- Bottom-Right Dynamic Legend -->
+      <div
+        id="map-legend"
+        class="absolute bottom-4 right-3 sm:right-4 z-[500] bg-white/95 backdrop-blur rounded-xl shadow border border-slate-200 px-3 py-2.5 text-[11px] space-y-1.5 max-w-[230px]"
+      ></div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
