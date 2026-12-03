@@ -16,12 +16,14 @@ load_dotenv(BASE_DIR / ".env")
 
 
 def normalize_database_url(raw_url: str | None) -> str:
-    """Normalize PostgreSQL scheme and fallback to local SQLite when unset."""
+    """Normalize PostgreSQL scheme to psycopg2 for SQLAlchemy 2.x and fallback to SQLite."""
     cleaned = (raw_url or "").strip()
     if not cleaned:
         return "sqlite:///./lora_tracker.db"
     if cleaned.startswith("postgres://"):
-        return "postgresql://" + cleaned[len("postgres://") :]
+        return "postgresql+psycopg2://" + cleaned[len("postgres://") :]
+    if cleaned.startswith("postgresql://"):
+        return "postgresql+psycopg2://" + cleaned[len("postgresql://") :]
     return cleaned
 
 
