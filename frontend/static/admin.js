@@ -9,15 +9,22 @@
   const elBtnLogout = document.getElementById('btn-logout');
 
   const elFilterSession = document.getElementById('filter-session');
+  const elActiveSessionBadge = document.getElementById('active-session-badge');
   const elBtnToggleAddSession = document.getElementById('btn-toggle-add-session');
-  const elBtnActivateSession = document.getElementById('btn-activate-session');
-  const elBtnDeleteSession = document.getElementById('btn-delete-session');
   const elAddSessionForm = document.getElementById('add-session-form');
   const elNewSessionTag = document.getElementById('new-session-tag');
   const elNewSessionSf = document.getElementById('new-session-sf');
   const elNewSessionActivate = document.getElementById('new-session-activate');
   const elBtnCancelAddSession = document.getElementById('btn-cancel-add-session');
+
+  const elEditSessionForm = document.getElementById('edit-session-form');
+  const elEditSessionOldTag = document.getElementById('edit-session-old-tag');
+  const elEditSessionNewTag = document.getElementById('edit-session-new-tag');
+  const elEditSessionSf = document.getElementById('edit-session-sf');
+  const elBtnCancelEditSession = document.getElementById('btn-cancel-edit-session');
+
   const elSessionFeedback = document.getElementById('session-feedback');
+  const elSessionsBody = document.getElementById('sessions-tbody');
 
   const elFilterVehicle = document.getElementById('filter-vehicle');
   const elFilterLogDate = document.getElementById('filter-log-date');
@@ -33,8 +40,8 @@
   let rssiSnrChart = null;
   let rssiDistChart = null;
   let refreshTimer = null;
-  let currentActiveSession = '';
   let pendingSessionSelect = null;
+  let lastSessionSignature = '';
 
   function escapeHtml(raw) {
     return String(raw ?? '')
@@ -113,23 +120,13 @@
     elSessionFeedback.classList.remove('hidden');
   }
 
-  function syncSessionActionButtons() {
-    const selected = elFilterSession.value.trim();
-    if (selected) {
-      elBtnDeleteSession.classList.remove('hidden');
-      if (currentActiveSession && selected !== currentActiveSession) {
-        elBtnActivateSession.classList.remove('hidden');
-      } else {
-        elBtnActivateSession.classList.add('hidden');
-      }
-    } else {
-      elBtnDeleteSession.classList.add('hidden');
-      elBtnActivateSession.classList.add('hidden');
-    }
-  }
-
   function updateSessionOptions(sessions, activeSession) {
-    currentActiveSession = activeSession || '';
+    const sig = JSON.stringify({ sessions: sessions || [], active: activeSession || '' });
+    if (sig === lastSessionSignature && pendingSessionSelect === null) {
+      return;
+    }
+    lastSessionSignature = sig;
+
     const desired = pendingSessionSelect !== null ? pendingSessionSelect : elFilterSession.value;
     pendingSessionSelect = null;
 
@@ -143,7 +140,62 @@
     if (desired && (sessions || []).includes(desired)) {
       elFilterSession.value = desired;
     }
-    syncSessionActionButtons();
+  }
+
+  function renderSessionsTable(data) {
+    const activeTag = data.active_session_tag || '--';
+    const activeSf = data.active_sf || 7;
+    elActiveSessionBadge.textContent = `Đang chạy: ${activeTag} (SF${activeSf})`;
+
+    const sessions = data.sessions || [];
+    if (sessions.length === 0) {
+      elSessionsBody.innerHTML =
+        '<tr><td colspan="5" class="py-4 text-center text-slate-400">Chưa có phiên đo nào.</td></tr>';
+      return;
+    }
+
+    elSessionsBody.innerHTML = sessions
+      .map((s) => {
+        const statusBadge = s.is_active
+          ? '<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200">Đang chạy</span>'
+          : '<span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-600 border border-slate-200">Chờ</span>';
+
+        const activateBtn = s.is_active
+          ? ''
+          : `<button type="button" data-action="activate" data-tag="${escapeHtml(s.session_tag)}" class="px-2.5 py-1 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-semibold transition">Chạy phiên này</button>`;
+
+        return `
+          <tr class="hover:bg-slate-50">
+            <td class="py-2.5 pr-3 font-semibold text-slate-900">${escapeHtml(s.session_tag)}</td>
+            <td class="py-2.5 px-2 font-mono text-xs">SF${escapeHtml(s.sf)}</td>
+            <td class="py-2.5 px-2 font-mono text-xs">${escapeHtml(s.packet_count)}</td>
+            <td class="py-2.5 px-2">${statusBadge}</td>
+            <td class="py-2.5 pl-2 text-right">
+              <div class="inline-flex flex-wrap items-center justify-end gap-1.5">
+                ${activateBtn}
+                <button
+                  type="button"
+                  data-action="edit"
+                  data-tag="${escapeHtml(s.session_tag)}"
+                  data-sf="${escapeHtml(s.sf)}"
+                  class="px-2.5 py-1 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-semibold transition"
+                >
+                  Chỉnh sửa
+                </button>
+                <button
+                  type="button"
+                  data-action="delete"
+                  data-tag="${escapeHtml(s.session_tag)}"
+                  class="px-2.5 py-1 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-semibold transition"
+                >
+                  Xoá
+                </button>
+              </div>
+            </td>
+          </tr>
+        `;
+      })
+      .join('');
   }
 
   async function createSession(event) {
@@ -166,7 +218,9 @@
       }
       elNewSessionTag.value = '';
       elAddSessionForm.classList.add('hidden');
-      pendingSessionSelect = data.session_tag;
+      if (activate) {
+        pendingSessionSelect = data.session_tag;
+      }
       showSessionFeedback(
         activate
           ? `Đã tạo và kích hoạt phiên '${data.session_tag}' (SF${data.sf}).`
@@ -180,8 +234,51 @@
     }
   }
 
-  async function activateSelectedSession() {
-    const tag = elFilterSession.value.trim();
+  function openEditSession(tag, sf) {
+    elAddSessionForm.classList.add('hidden');
+    elEditSessionOldTag.value = tag;
+    elEditSessionNewTag.value = tag;
+    elEditSessionSf.value = String(sf || 7);
+    elEditSessionForm.classList.remove('hidden');
+    elEditSessionNewTag.focus();
+  }
+
+  async function submitEditSession(event) {
+    event.preventDefault();
+    const oldTag = elEditSessionOldTag.value.trim();
+    const newTag = elEditSessionNewTag.value.trim();
+    const sf = parseInt(elEditSessionSf.value, 10);
+    if (!oldTag || !newTag) return;
+
+    try {
+      const res = await adminFetch(`/api/admin/sessions/${encodeURIComponent(oldTag)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ new_session_tag: newTag, sf }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showSessionFeedback(data.detail || 'Không thể cập nhật phiên đo.', true);
+        return;
+      }
+      elEditSessionForm.classList.add('hidden');
+      if (elFilterSession.value.trim() === oldTag) {
+        pendingSessionSelect = data.session_tag;
+      }
+      const renameMsg =
+        oldTag !== data.session_tag
+          ? `Đã đổi tên phiên '${oldTag}' -> '${data.session_tag}' (SF${data.sf}, cập nhật ${data.updated_logs} gói tin).`
+          : `Đã cập nhật SF${data.sf} cho phiên '${data.session_tag}'.`;
+      showSessionFeedback(renameMsg);
+      await refreshAnalytics();
+    } catch (err) {
+      if (err.message !== 'Unauthorized') {
+        showSessionFeedback('Lỗi kết nối khi chỉnh sửa phiên đo.', true);
+      }
+    }
+  }
+
+  async function activateSession(tag) {
     if (!tag) return;
     try {
       const res = await adminFetch(`/api/admin/sessions/${encodeURIComponent(tag)}/activate`, {
@@ -201,8 +298,7 @@
     }
   }
 
-  async function deleteSelectedSession() {
-    const tag = elFilterSession.value.trim();
+  async function deleteSession(tag) {
     if (!tag) return;
     const confirmed = window.confirm(
       `Bạn có chắc muốn xoá phiên '${tag}' và toàn bộ gói tin đã lưu trong phiên này không? Thao tác này không thể hoàn tác.`
@@ -218,10 +314,15 @@
         showSessionFeedback(data.detail || 'Không thể xoá phiên đo.', true);
         return;
       }
-      elFilterSession.value = '';
-      pendingSessionSelect = '';
+      if (elFilterSession.value.trim() === tag) {
+        elFilterSession.value = '';
+        pendingSessionSelect = '';
+      }
+      if (elEditSessionOldTag.value.trim() === tag) {
+        elEditSessionForm.classList.add('hidden');
+      }
       showSessionFeedback(
-        `Đã xoá phiên '${data.deleted_session}' (${data.deleted_logs} gói tin). Phiên hiện tại: '${data.active_session_tag}'.`
+        `Đã xoá phiên '${data.deleted_session}' (${data.deleted_logs} gói tin). Phiên đang chạy: '${data.active_session_tag}'.`
       );
       await refreshAnalytics();
     } catch (err) {
@@ -427,9 +528,10 @@
       if (vehicleId) logParams.set('vehicle_id', vehicleId);
       if (logDate) logParams.set('date', logDate);
 
-      const [summaryRes, logsRes] = await Promise.all([
+      const [summaryRes, logsRes, sessionsRes] = await Promise.all([
         adminFetch(`/api/admin/summary?${summaryParams.toString()}`),
         adminFetch(`/api/admin/logs?${logParams.toString()}`),
+        adminFetch('/api/admin/sessions'),
       ]);
 
       if (summaryRes.ok) {
@@ -439,6 +541,10 @@
       if (logsRes.ok) {
         const logsData = await logsRes.json();
         renderLogsAndCharts(logsData.logs || []);
+      }
+      if (sessionsRes.ok) {
+        const sessionsData = await sessionsRes.json();
+        renderSessionsTable(sessionsData);
       }
     } catch (err) {
       if (err.message !== 'Unauthorized') {
@@ -499,6 +605,7 @@
 
   elBtnLogout.addEventListener('click', () => showLogin());
   elBtnToggleAddSession.addEventListener('click', () => {
+    elEditSessionForm.classList.add('hidden');
     elAddSessionForm.classList.toggle('hidden');
     if (!elAddSessionForm.classList.contains('hidden')) {
       elNewSessionTag.focus();
@@ -509,13 +616,28 @@
     elNewSessionTag.value = '';
   });
   elAddSessionForm.addEventListener('submit', createSession);
-  elBtnActivateSession.addEventListener('click', activateSelectedSession);
-  elBtnDeleteSession.addEventListener('click', deleteSelectedSession);
-  elBtnRefresh.addEventListener('click', refreshAnalytics);
-  elFilterSession.addEventListener('change', () => {
-    syncSessionActionButtons();
-    refreshAnalytics();
+
+  elBtnCancelEditSession.addEventListener('click', () => {
+    elEditSessionForm.classList.add('hidden');
   });
+  elEditSessionForm.addEventListener('submit', submitEditSession);
+
+  elSessionsBody.addEventListener('click', (event) => {
+    const btn = event.target.closest('button[data-action]');
+    if (!btn) return;
+    const action = btn.getAttribute('data-action');
+    const tag = btn.getAttribute('data-tag') || '';
+    if (action === 'activate') {
+      activateSession(tag);
+    } else if (action === 'edit') {
+      openEditSession(tag, parseInt(btn.getAttribute('data-sf') || '7', 10));
+    } else if (action === 'delete') {
+      deleteSession(tag);
+    }
+  });
+
+  elBtnRefresh.addEventListener('click', refreshAnalytics);
+  elFilterSession.addEventListener('change', refreshAnalytics);
   elFilterVehicle.addEventListener('change', refreshAnalytics);
   elFilterLogDate.addEventListener('change', refreshAnalytics);
   elBtnClearLogDate.addEventListener('click', () => {

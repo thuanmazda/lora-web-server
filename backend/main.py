@@ -26,7 +26,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import case, delete, func, select, text
+from sqlalchemy import case, delete, func, select, text, update
 from sqlalchemy.orm import Session
 
 from backend.config import (
@@ -98,6 +98,13 @@ class SessionCreate(BaseModel):
     session_tag: str = Field(..., min_length=1, max_length=64)
     sf: int = Field(default=7, ge=6, le=12)
     activate: bool = True
+
+
+class SessionUpdate(BaseModel):
+    """Payload accepted by PUT /api/admin/sessions/{session_tag}."""
+
+    new_session_tag: str = Field(..., min_length=1, max_length=64)
+    sf: int = Field(..., ge=6, le=12)
 
 
 def _validate_session_tag(raw_tag: str) -> str:
@@ -360,7 +367,7 @@ def serve_index() -> FileResponse:
     index_path = FRONTEND_DIR / "index.html"
     if not index_path.exists():
         raise HTTPException(status_code=404, detail="Không tìm thấy trang chính")
-    return FileResponse(str(index_path))
+    return FileResponse(str(index_path), headers={"Cache-Control": "no-store"})
 
 
 @app.get("/admin", include_in_schema=False)
@@ -368,7 +375,7 @@ def serve_admin() -> FileResponse:
     admin_path = FRONTEND_DIR / "admin.html"
     if not admin_path.exists():
         raise HTTPException(status_code=404, detail="Không tìm thấy trang quản trị")
-    return FileResponse(str(admin_path))
+    return FileResponse(str(admin_path), headers={"Cache-Control": "no-store"})
 
 
 @app.get("/health")
@@ -892,6 +899,76 @@ async def admin_create_session(
         "ok": True,
         "session_tag": session_row.session_tag,
         "sf": session_row.sf,
+        "active_session_tag": cfg.session_tag,
+    }
+
+
+@app.put("/api/admin/sessions/{session_tag}")
+async def admin_update_session(
+    session_tag: str,
+    payload: SessionUpdate,
+    _: str = Depends(verify_admin_password),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    old_tag = _validate_session_tag(session_tag)
+    new_tag = _validate_session_tag(payload.new_session_tag)
+    cfg = get_or_create_gateway_config(db)
+    _sync_registered_sessions(db, cfg)
+
+    old_row = db.get(MeasurementSession, old_tag)
+    if old_row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Không tìm thấy phiên đo '{old_tag}'",
+        )
+
+    updated_logs = 0
+    broadcast_cfg = False
+
+    if new_tag != old_tag:
+        if db.get(MeasurementSession, new_tag) is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Phiên đo '{new_tag}' đã tồn tại",
+            )
+        upd_res = db.execute(
+            update(TelemetryLog)
+            .where(TelemetryLog.session_tag == old_tag)
+            .values(session_tag=new_tag)
+        )
+        updated_logs = int(upd_res.rowcount or 0)
+        new_row = MeasurementSession(
+            session_tag=new_tag,
+            sf=payload.sf,
+            created_at=old_row.created_at,
+        )
+        db.add(new_row)
+        db.delete(old_row)
+
+        if cfg.session_tag == old_tag:
+            cfg.session_tag = new_tag
+            cfg.sf = payload.sf
+            broadcast_cfg = True
+    else:
+        old_row.sf = payload.sf
+        if cfg.session_tag == old_tag:
+            cfg.sf = payload.sf
+            broadcast_cfg = True
+
+    db.commit()
+    db.refresh(cfg)
+
+    if broadcast_cfg:
+        await ws_manager.broadcast_json(
+            {"type": "gateway_config", "config": _serialize_gateway_config(cfg)}
+        )
+
+    return {
+        "ok": True,
+        "old_session_tag": old_tag,
+        "session_tag": new_tag,
+        "sf": payload.sf,
+        "updated_logs": updated_logs,
         "active_session_tag": cfg.session_tag,
     }
 

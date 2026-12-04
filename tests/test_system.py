@@ -486,21 +486,28 @@ def run_all_tests() -> list[tuple[str, bool, str]]:
                 timeout=5,
             )
 
-    # 10. Admin Session Create / Activate / Delete CRUD
+    # 10. Admin Session Create / Edit / Activate / Delete CRUD
     def test_admin_sessions_crud() -> str:
         nonlocal seq
         test_tag = "TEST_SESSION_99"
+        edited_tag = "TEST_SESSION_99_EDITED"
         # Auth 401 checks
         for method, path in (
             ("GET", "/api/admin/sessions"),
             ("POST", "/api/admin/sessions"),
+            ("PUT", f"/api/admin/sessions/{test_tag}"),
             ("DELETE", f"/api/admin/sessions/{test_tag}"),
         ):
+            body = None
+            if method == "POST":
+                body = {"session_tag": test_tag, "sf": 9}
+            elif method == "PUT":
+                body = {"new_session_tag": edited_tag, "sf": 12}
             r401 = requests.request(
                 method,
                 f"{BASE_URL}{path}",
                 headers={"X-Admin-Password": "wrong-password"},
-                json={"session_tag": test_tag, "sf": 9} if method == "POST" else None,
+                json=body,
                 timeout=5,
             )
             assert r401.status_code == 401, f"{method} {path} -> {r401.status_code}"
@@ -542,6 +549,31 @@ def run_all_tests() -> list[tuple[str, bool, str]]:
             newest_log = _get_test_logs(limit=1)[0]
             assert newest_log["session_tag"] == test_tag, newest_log
 
+            # Duplicate rename conflict -> 409
+            r_dup = requests.put(
+                f"{BASE_URL}/api/admin/sessions/{test_tag}",
+                json={"new_session_tag": orig_active, "sf": 10},
+                headers=ADMIN_HEADERS,
+                timeout=5,
+            )
+            assert r_dup.status_code == 409, r_dup.status_code
+
+            # Rename TEST_SESSION_99 -> TEST_SESSION_99_EDITED (sf=12)
+            r_edit = requests.put(
+                f"{BASE_URL}/api/admin/sessions/{test_tag}",
+                json={"new_session_tag": edited_tag, "sf": 12},
+                headers=ADMIN_HEADERS,
+                timeout=5,
+            )
+            assert r_edit.status_code == 200, r_edit.text
+            edit_data = r_edit.json()
+            assert edit_data["updated_logs"] == 1, edit_data
+            assert edit_data["active_session_tag"] == edited_tag, edit_data
+            assert edit_data["sf"] == 12, edit_data
+
+            newest_edited_log = _get_test_logs(limit=1)[0]
+            assert newest_edited_log["session_tag"] == edited_tag, newest_edited_log
+
             r_act = requests.put(
                 f"{BASE_URL}/api/admin/sessions/{orig_active}/activate",
                 headers=ADMIN_HEADERS,
@@ -550,7 +582,7 @@ def run_all_tests() -> list[tuple[str, bool, str]]:
             assert r_act.status_code == 200 and r_act.json()["active_session_tag"] == orig_active
 
             r_del = requests.delete(
-                f"{BASE_URL}/api/admin/sessions/{test_tag}",
+                f"{BASE_URL}/api/admin/sessions/{edited_tag}",
                 headers=ADMIN_HEADERS,
                 timeout=5,
             )
@@ -560,8 +592,8 @@ def run_all_tests() -> list[tuple[str, bool, str]]:
 
             r_after = requests.get(f"{BASE_URL}/api/admin/sessions", headers=ADMIN_HEADERS, timeout=5)
             tags_after = [s["session_tag"] for s in r_after.json()["sessions"]]
-            assert test_tag not in tags_after, tags_after
-            return f"Tạo/Kích hoạt/Xoá '{test_tag}' OK | đã khôi phục '{orig_active}'"
+            assert test_tag not in tags_after and edited_tag not in tags_after, tags_after
+            return f"Tạo/Sửa/Kích hoạt/Xoá '{edited_tag}' OK | đã khôi phục '{orig_active}'"
         finally:
             requests.put(
                 f"{BASE_URL}/api/admin/sessions/{orig_active}/activate",
@@ -570,6 +602,11 @@ def run_all_tests() -> list[tuple[str, bool, str]]:
             )
             requests.delete(
                 f"{BASE_URL}/api/admin/sessions/{test_tag}",
+                headers=ADMIN_HEADERS,
+                timeout=5,
+            )
+            requests.delete(
+                f"{BASE_URL}/api/admin/sessions/{edited_tag}",
                 headers=ADMIN_HEADERS,
                 timeout=5,
             )
