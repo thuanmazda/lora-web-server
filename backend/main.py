@@ -26,7 +26,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import case, func, select, text
+from sqlalchemy import case, delete, func, select, text
 from sqlalchemy.orm import Session
 
 from backend.config import (
@@ -44,9 +44,11 @@ from backend.config import (
 )
 from backend.database import (
     GatewayConfig,
+    MeasurementSession,
     SessionLocal,
     TelemetryLog,
     Vehicle,
+    ensure_session_exists,
     get_db,
     get_or_create_gateway_config,
     init_db,
@@ -88,6 +90,33 @@ class GatewayConfigUpdate(BaseModel):
     sf: int = Field(..., ge=6, le=12)
     bw_khz: int = Field(..., gt=0, le=1000)
     offline_timeout_s: int = Field(..., ge=5, le=3600)
+
+
+class SessionCreate(BaseModel):
+    """Payload accepted by POST /api/admin/sessions."""
+
+    session_tag: str = Field(..., min_length=1, max_length=64)
+    sf: int = Field(default=7, ge=6, le=12)
+    activate: bool = True
+
+
+def _validate_session_tag(raw_tag: str) -> str:
+    tag = (raw_tag or "").strip()
+    if not tag or len(tag) > 64 or any(ch in tag for ch in ("/", "?", "#", "%")):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Tên phiên đo không hợp lệ (không rỗng, tối đa 64 ký tự và không chứa / ? # %)",
+        )
+    return tag
+
+
+def _sync_registered_sessions(db: Session, cfg: GatewayConfig) -> None:
+    """Ensure active config tag and any log tags exist in measurement_sessions."""
+    ensure_session_exists(db, cfg.session_tag, cfg.sf)
+    log_tags = list(db.scalars(select(TelemetryLog.session_tag).distinct()).all())
+    for tag in log_tags:
+        if tag and tag.strip():
+            ensure_session_exists(db, tag.strip(), cfg.sf)
 
 
 class ConnectionManager:
@@ -680,16 +709,17 @@ def admin_summary(
 ) -> dict[str, Any]:
     cfg = get_or_create_gateway_config(db)
     session_filter = session_tag.strip() if session_tag and session_tag.strip() else None
+    _sync_registered_sessions(db, cfg)
 
-    distinct_sessions = list(
-        db.scalars(
-            select(TelemetryLog.session_tag)
-            .distinct()
-            .order_by(TelemetryLog.session_tag.asc())
-        ).all()
+    registered_tags = set(
+        db.scalars(select(MeasurementSession.session_tag)).all()
     )
-    if cfg.session_tag not in distinct_sessions:
-        distinct_sessions.insert(0, cfg.session_tag)
+    log_tags = set(
+        db.scalars(select(TelemetryLog.session_tag).distinct()).all()
+    )
+    distinct_sessions = sorted(
+        {tag for tag in (registered_tags | log_tags | {cfg.session_tag}) if tag}
+    )
 
     stmt = (
         select(
@@ -792,6 +822,159 @@ def admin_logs(
     return {
         "count": len(rows),
         "logs": [_serialize_log(r) for r in rows],
+    }
+
+
+@app.get("/api/admin/sessions")
+def admin_list_sessions(
+    _: str = Depends(verify_admin_password),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    cfg = get_or_create_gateway_config(db)
+    _sync_registered_sessions(db, cfg)
+
+    count_rows = db.execute(
+        select(
+            TelemetryLog.session_tag,
+            func.count(TelemetryLog.id),
+        ).group_by(TelemetryLog.session_tag)
+    ).all()
+    count_map = {str(tag): int(cnt) for tag, cnt in count_rows}
+
+    session_rows = db.scalars(
+        select(MeasurementSession).order_by(MeasurementSession.session_tag.asc())
+    ).all()
+    sessions = [
+        {
+            "session_tag": row.session_tag,
+            "sf": row.sf,
+            "packet_count": count_map.get(row.session_tag, 0),
+            "is_active": row.session_tag == cfg.session_tag,
+            "created_at_vn": to_vn_str(row.created_at),
+        }
+        for row in session_rows
+    ]
+    return {
+        "active_session_tag": cfg.session_tag,
+        "active_sf": cfg.sf,
+        "sessions": sessions,
+    }
+
+
+@app.post("/api/admin/sessions")
+async def admin_create_session(
+    payload: SessionCreate,
+    _: str = Depends(verify_admin_password),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    tag = _validate_session_tag(payload.session_tag)
+    cfg = get_or_create_gateway_config(db)
+
+    session_row = db.get(MeasurementSession, tag)
+    if session_row is None:
+        session_row = MeasurementSession(session_tag=tag, sf=payload.sf, created_at=utc_now())
+        db.add(session_row)
+    else:
+        session_row.sf = payload.sf
+    db.commit()
+    db.refresh(session_row)
+
+    if payload.activate:
+        cfg.session_tag = tag
+        cfg.sf = payload.sf
+        db.commit()
+        db.refresh(cfg)
+        await ws_manager.broadcast_json(
+            {"type": "gateway_config", "config": _serialize_gateway_config(cfg)}
+        )
+
+    return {
+        "ok": True,
+        "session_tag": session_row.session_tag,
+        "sf": session_row.sf,
+        "active_session_tag": cfg.session_tag,
+    }
+
+
+@app.put("/api/admin/sessions/{session_tag}/activate")
+async def admin_activate_session(
+    session_tag: str,
+    _: str = Depends(verify_admin_password),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    tag = _validate_session_tag(session_tag)
+    cfg = get_or_create_gateway_config(db)
+    session_row = ensure_session_exists(db, tag, cfg.sf)
+
+    cfg.session_tag = session_row.session_tag
+    cfg.sf = session_row.sf
+    db.commit()
+    db.refresh(cfg)
+
+    await ws_manager.broadcast_json(
+        {"type": "gateway_config", "config": _serialize_gateway_config(cfg)}
+    )
+    return {
+        "ok": True,
+        "active_session_tag": cfg.session_tag,
+        "sf": cfg.sf,
+    }
+
+
+@app.delete("/api/admin/sessions/{session_tag}")
+async def admin_delete_session(
+    session_tag: str,
+    _: str = Depends(verify_admin_password),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    tag = _validate_session_tag(session_tag)
+    cfg = get_or_create_gateway_config(db)
+
+    session_row = db.get(MeasurementSession, tag)
+    del_logs_res = db.execute(
+        delete(TelemetryLog).where(TelemetryLog.session_tag == tag)
+    )
+    deleted_logs = int(del_logs_res.rowcount or 0)
+
+    if session_row is None and deleted_logs == 0 and cfg.session_tag != tag:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Không tìm thấy phiên đo '{tag}'",
+        )
+
+    if session_row is not None:
+        db.delete(session_row)
+    db.commit()
+
+    switched_active = False
+    if cfg.session_tag == tag:
+        fallback = db.scalar(
+            select(MeasurementSession)
+            .order_by(
+                MeasurementSession.created_at.desc(),
+                MeasurementSession.session_tag.asc(),
+            )
+            .limit(1)
+        )
+        if fallback is None:
+            fallback = ensure_session_exists(db, "SF7_Test1", 7)
+        cfg.session_tag = fallback.session_tag
+        cfg.sf = fallback.sf
+        db.commit()
+        db.refresh(cfg)
+        switched_active = True
+
+    if switched_active:
+        await ws_manager.broadcast_json(
+            {"type": "gateway_config", "config": _serialize_gateway_config(cfg)}
+        )
+
+    return {
+        "ok": True,
+        "deleted_session": tag,
+        "deleted_logs": deleted_logs,
+        "active_session_tag": cfg.session_tag,
     }
 
 

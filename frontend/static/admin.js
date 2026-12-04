@@ -9,6 +9,16 @@
   const elBtnLogout = document.getElementById('btn-logout');
 
   const elFilterSession = document.getElementById('filter-session');
+  const elBtnToggleAddSession = document.getElementById('btn-toggle-add-session');
+  const elBtnActivateSession = document.getElementById('btn-activate-session');
+  const elBtnDeleteSession = document.getElementById('btn-delete-session');
+  const elAddSessionForm = document.getElementById('add-session-form');
+  const elNewSessionTag = document.getElementById('new-session-tag');
+  const elNewSessionSf = document.getElementById('new-session-sf');
+  const elNewSessionActivate = document.getElementById('new-session-activate');
+  const elBtnCancelAddSession = document.getElementById('btn-cancel-add-session');
+  const elSessionFeedback = document.getElementById('session-feedback');
+
   const elFilterVehicle = document.getElementById('filter-vehicle');
   const elFilterLogDate = document.getElementById('filter-log-date');
   const elBtnClearLogDate = document.getElementById('btn-clear-log-date');
@@ -23,6 +33,8 @@
   let rssiSnrChart = null;
   let rssiDistChart = null;
   let refreshTimer = null;
+  let currentActiveSession = '';
+  let pendingSessionSelect = null;
 
   function escapeHtml(raw) {
     return String(raw ?? '')
@@ -89,8 +101,38 @@
     await refreshAnalytics();
   }
 
+  function showSessionFeedback(message, isError = false) {
+    if (!message) {
+      elSessionFeedback.classList.add('hidden');
+      return;
+    }
+    elSessionFeedback.textContent = message;
+    elSessionFeedback.className = isError
+      ? 'text-xs rounded-lg px-3 py-2 bg-rose-50 text-rose-700 border border-rose-200'
+      : 'text-xs rounded-lg px-3 py-2 bg-emerald-50 text-emerald-700 border border-emerald-200';
+    elSessionFeedback.classList.remove('hidden');
+  }
+
+  function syncSessionActionButtons() {
+    const selected = elFilterSession.value.trim();
+    if (selected) {
+      elBtnDeleteSession.classList.remove('hidden');
+      if (currentActiveSession && selected !== currentActiveSession) {
+        elBtnActivateSession.classList.remove('hidden');
+      } else {
+        elBtnActivateSession.classList.add('hidden');
+      }
+    } else {
+      elBtnDeleteSession.classList.add('hidden');
+      elBtnActivateSession.classList.add('hidden');
+    }
+  }
+
   function updateSessionOptions(sessions, activeSession) {
-    const current = elFilterSession.value;
+    currentActiveSession = activeSession || '';
+    const desired = pendingSessionSelect !== null ? pendingSessionSelect : elFilterSession.value;
+    pendingSessionSelect = null;
+
     elFilterSession.innerHTML = '<option value="">Tất cả phiên đo</option>';
     for (const tag of sessions || []) {
       const opt = document.createElement('option');
@@ -98,8 +140,94 @@
       opt.textContent = tag === activeSession ? `${tag} (Đang chạy)` : tag;
       elFilterSession.appendChild(opt);
     }
-    if (current && (sessions || []).includes(current)) {
-      elFilterSession.value = current;
+    if (desired && (sessions || []).includes(desired)) {
+      elFilterSession.value = desired;
+    }
+    syncSessionActionButtons();
+  }
+
+  async function createSession(event) {
+    event.preventDefault();
+    const tag = elNewSessionTag.value.trim();
+    const sf = parseInt(elNewSessionSf.value, 10);
+    const activate = elNewSessionActivate.checked;
+    if (!tag) return;
+
+    try {
+      const res = await adminFetch('/api/admin/sessions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_tag: tag, sf, activate }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showSessionFeedback(data.detail || 'Không thể tạo phiên đo.', true);
+        return;
+      }
+      elNewSessionTag.value = '';
+      elAddSessionForm.classList.add('hidden');
+      pendingSessionSelect = data.session_tag;
+      showSessionFeedback(
+        activate
+          ? `Đã tạo và kích hoạt phiên '${data.session_tag}' (SF${data.sf}).`
+          : `Đã tạo phiên '${data.session_tag}' (SF${data.sf}).`
+      );
+      await refreshAnalytics();
+    } catch (err) {
+      if (err.message !== 'Unauthorized') {
+        showSessionFeedback('Lỗi kết nối khi tạo phiên đo.', true);
+      }
+    }
+  }
+
+  async function activateSelectedSession() {
+    const tag = elFilterSession.value.trim();
+    if (!tag) return;
+    try {
+      const res = await adminFetch(`/api/admin/sessions/${encodeURIComponent(tag)}/activate`, {
+        method: 'PUT',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showSessionFeedback(data.detail || 'Không thể kích hoạt phiên đo.', true);
+        return;
+      }
+      showSessionFeedback(`Đã chuyển phiên đang đo sang '${data.active_session_tag}' (SF${data.sf}).`);
+      await refreshAnalytics();
+    } catch (err) {
+      if (err.message !== 'Unauthorized') {
+        showSessionFeedback('Lỗi kết nối khi kích hoạt phiên.', true);
+      }
+    }
+  }
+
+  async function deleteSelectedSession() {
+    const tag = elFilterSession.value.trim();
+    if (!tag) return;
+    const confirmed = window.confirm(
+      `Bạn có chắc muốn xoá phiên '${tag}' và toàn bộ gói tin đã lưu trong phiên này không? Thao tác này không thể hoàn tác.`
+    );
+    if (!confirmed) return;
+
+    try {
+      const res = await adminFetch(`/api/admin/sessions/${encodeURIComponent(tag)}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showSessionFeedback(data.detail || 'Không thể xoá phiên đo.', true);
+        return;
+      }
+      elFilterSession.value = '';
+      pendingSessionSelect = '';
+      showSessionFeedback(
+        `Đã xoá phiên '${data.deleted_session}' (${data.deleted_logs} gói tin). Phiên hiện tại: '${data.active_session_tag}'.`
+      );
+      await refreshAnalytics();
+    } catch (err) {
+      if (err.message !== 'Unauthorized') {
+        showSessionFeedback('Lỗi kết nối khi xoá phiên đo.', true);
+      }
     }
   }
 
@@ -370,8 +498,24 @@
   });
 
   elBtnLogout.addEventListener('click', () => showLogin());
+  elBtnToggleAddSession.addEventListener('click', () => {
+    elAddSessionForm.classList.toggle('hidden');
+    if (!elAddSessionForm.classList.contains('hidden')) {
+      elNewSessionTag.focus();
+    }
+  });
+  elBtnCancelAddSession.addEventListener('click', () => {
+    elAddSessionForm.classList.add('hidden');
+    elNewSessionTag.value = '';
+  });
+  elAddSessionForm.addEventListener('submit', createSession);
+  elBtnActivateSession.addEventListener('click', activateSelectedSession);
+  elBtnDeleteSession.addEventListener('click', deleteSelectedSession);
   elBtnRefresh.addEventListener('click', refreshAnalytics);
-  elFilterSession.addEventListener('change', refreshAnalytics);
+  elFilterSession.addEventListener('change', () => {
+    syncSessionActionButtons();
+    refreshAnalytics();
+  });
   elFilterVehicle.addEventListener('change', refreshAnalytics);
   elFilterLogDate.addEventListener('change', refreshAnalytics);
   elBtnClearLogDate.addEventListener('click', () => {

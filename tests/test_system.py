@@ -486,7 +486,95 @@ def run_all_tests() -> list[tuple[str, bool, str]]:
                 timeout=5,
             )
 
-    # 10. Admin Login + CSV Export
+    # 10. Admin Session Create / Activate / Delete CRUD
+    def test_admin_sessions_crud() -> str:
+        nonlocal seq
+        test_tag = "TEST_SESSION_99"
+        # Auth 401 checks
+        for method, path in (
+            ("GET", "/api/admin/sessions"),
+            ("POST", "/api/admin/sessions"),
+            ("DELETE", f"/api/admin/sessions/{test_tag}"),
+        ):
+            r401 = requests.request(
+                method,
+                f"{BASE_URL}{path}",
+                headers={"X-Admin-Password": "wrong-password"},
+                json={"session_tag": test_tag, "sf": 9} if method == "POST" else None,
+                timeout=5,
+            )
+            assert r401.status_code == 401, f"{method} {path} -> {r401.status_code}"
+
+        r_list = requests.get(f"{BASE_URL}/api/admin/sessions", headers=ADMIN_HEADERS, timeout=5)
+        assert r_list.status_code == 200, r_list.text
+        orig_active = r_list.json()["active_session_tag"]
+
+        try:
+            r_create = requests.post(
+                f"{BASE_URL}/api/admin/sessions",
+                json={"session_tag": test_tag, "sf": 9, "activate": True},
+                headers=ADMIN_HEADERS,
+                timeout=5,
+            )
+            assert r_create.status_code == 200, r_create.text
+            assert r_create.json()["active_session_tag"] == test_tag, r_create.json()
+
+            r_sum = requests.get(f"{BASE_URL}/api/admin/summary", headers=ADMIN_HEADERS, timeout=5)
+            assert test_tag in r_sum.json()["available_sessions"], r_sum.json()
+
+            r_pkt = requests.post(
+                f"{BASE_URL}/api/telemetry",
+                json={
+                    "vehicle_id": TEST_VEHICLE_ID,
+                    "seq": seq,
+                    "gps_fix": 0,
+                    "lat": 0.0,
+                    "lng": 0.0,
+                    "rssi": -91,
+                    "snr": 6.5,
+                },
+                headers=API_HEADERS,
+                timeout=5,
+            )
+            _assert_compact_telemetry_response(r_pkt)
+            seq += 1
+
+            newest_log = _get_test_logs(limit=1)[0]
+            assert newest_log["session_tag"] == test_tag, newest_log
+
+            r_act = requests.put(
+                f"{BASE_URL}/api/admin/sessions/{orig_active}/activate",
+                headers=ADMIN_HEADERS,
+                timeout=5,
+            )
+            assert r_act.status_code == 200 and r_act.json()["active_session_tag"] == orig_active
+
+            r_del = requests.delete(
+                f"{BASE_URL}/api/admin/sessions/{test_tag}",
+                headers=ADMIN_HEADERS,
+                timeout=5,
+            )
+            assert r_del.status_code == 200, r_del.text
+            del_data = r_del.json()
+            assert del_data["deleted_logs"] == 1 and del_data["active_session_tag"] == orig_active, del_data
+
+            r_after = requests.get(f"{BASE_URL}/api/admin/sessions", headers=ADMIN_HEADERS, timeout=5)
+            tags_after = [s["session_tag"] for s in r_after.json()["sessions"]]
+            assert test_tag not in tags_after, tags_after
+            return f"Tạo/Kích hoạt/Xoá '{test_tag}' OK | đã khôi phục '{orig_active}'"
+        finally:
+            requests.put(
+                f"{BASE_URL}/api/admin/sessions/{orig_active}/activate",
+                headers=ADMIN_HEADERS,
+                timeout=5,
+            )
+            requests.delete(
+                f"{BASE_URL}/api/admin/sessions/{test_tag}",
+                headers=ADMIN_HEADERS,
+                timeout=5,
+            )
+
+    # 11. Admin Login + CSV Export
     def test_admin_csv_export() -> str:
         rl = requests.post(f"{BASE_URL}/api/admin/login", headers=ADMIN_HEADERS, timeout=5)
         assert rl.status_code == 200 and rl.json()["authenticated"] is True, rl.text
@@ -513,6 +601,7 @@ def run_all_tests() -> list[tuple[str, bool, str]]:
         record("Kịch bản 3: Rớt 2 gói & PLR/Nét đứt", test_scenario_3_packet_loss)
         record("Kịch bản 4: gps_fix=0 giữ tọa độ", test_scenario_4_gps_no_fix)
         record("Kịch bản 5: Timeout OFFLINE qua WS", test_scenario_5_offline_ws)
+        record("Admin Sessions CRUD (Thêm/Kích hoạt/Xoá)", test_admin_sessions_crud)
         record("Admin Login & Export CSV (UTF-8 BOM)", test_admin_csv_export)
     finally:
         cleanup_test_vehicle()

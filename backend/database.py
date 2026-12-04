@@ -5,7 +5,18 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Generator
 
-from sqlalchemy import Column, DateTime, Float, Index, Integer, String, create_engine, inspect, text
+from sqlalchemy import (
+    Column,
+    DateTime,
+    Float,
+    Index,
+    Integer,
+    String,
+    create_engine,
+    inspect,
+    select,
+    text,
+)
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, declarative_base, sessionmaker
 from sqlalchemy.types import TypeDecorator
@@ -124,6 +135,38 @@ class GatewayConfig(Base):
     offline_timeout_s = Column(Integer, nullable=False, default=45)
 
 
+class MeasurementSession(Base):
+    """Registered measurement sessions (session_tag) and their spreading factor."""
+
+    __tablename__ = "measurement_sessions"
+
+    session_tag = Column(String(64), primary_key=True)
+    sf = Column(Integer, nullable=False, default=7)
+    created_at = Column(UTCDateTime, nullable=False, default=utc_now)
+
+
+def ensure_session_exists(
+    db: Session, session_tag: str, sf: int = 7
+) -> MeasurementSession:
+    """Return MeasurementSession for session_tag, creating it if missing."""
+    tag = session_tag.strip()
+    existing = db.get(MeasurementSession, tag)
+    if existing is not None:
+        return existing
+
+    created = MeasurementSession(session_tag=tag, sf=sf, created_at=utc_now())
+    db.add(created)
+    try:
+        db.commit()
+        db.refresh(created)
+    except IntegrityError:
+        db.rollback()
+        created = db.get(MeasurementSession, tag)
+        if created is None:
+            raise
+    return created
+
+
 def get_or_create_gateway_config(db: Session) -> GatewayConfig:
     """Return singleton GatewayConfig (id=1), creating defaults if missing."""
     cfg = db.get(GatewayConfig, 1)
@@ -165,7 +208,14 @@ def init_db() -> None:
                     text("ALTER TABLE telemetry_logs ADD COLUMN freq_err FLOAT DEFAULT 0")
                 )
     with SessionLocal() as db:
-        get_or_create_gateway_config(db)
+        cfg = get_or_create_gateway_config(db)
+        ensure_session_exists(db, cfg.session_tag, cfg.sf)
+        existing_tags = list(
+            db.scalars(select(TelemetryLog.session_tag).distinct()).all()
+        )
+        for tag in existing_tags:
+            if tag and tag.strip():
+                ensure_session_exists(db, tag.strip(), cfg.sf)
 
 
 def get_db() -> Generator[Session, None, None]:
