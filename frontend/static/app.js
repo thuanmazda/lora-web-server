@@ -21,10 +21,84 @@
   };
 
   const map = L.map('map').setView(DEFAULT_CENTER, 16);
-  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+
+  const googleRoadLayer = L.tileLayer(
+    'https://mt{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}',
+    {
+      subdomains: ['0', '1', '2', '3'],
+      maxZoom: 20,
+      attribution: '&copy; Google Maps',
+    }
+  );
+
+  const googleHybridLayer = L.tileLayer(
+    'https://mt{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}',
+    {
+      subdomains: ['0', '1', '2', '3'],
+      maxZoom: 20,
+      attribution: '&copy; Google Satellite',
+    }
+  );
+
+  const esriStreetLayer = L.tileLayer(
+    'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+    {
+      maxZoom: 19,
+      attribution: 'Tiles &copy; Esri',
+    }
+  );
+
+  const osmLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19,
     attribution: '&copy; OpenStreetMap contributors',
-  }).addTo(map);
+  });
+
+  const baseLayers = {
+    'Google Đường phố': googleRoadLayer,
+    'Google Vệ tinh': googleHybridLayer,
+    'Esri Đường phố': esriStreetLayer,
+    OpenStreetMap: osmLayer,
+  };
+
+  // Tự động dự phòng nếu nguồn tile bị lỗi hoặc bị chặn DNS trên mạng người dùng
+  const fallbackOrder = [googleRoadLayer, esriStreetLayer, osmLayer];
+  const failedLayers = new Set();
+  let activeBaseLayer = googleRoadLayer;
+  let baseTileErrors = 0;
+  let userPickedLayer = false;
+
+  activeBaseLayer.addTo(map);
+  L.control
+    .layers(baseLayers, null, { position: 'bottomleft', collapsed: true })
+    .addTo(map);
+
+  map.on('baselayerchange', (e) => {
+    activeBaseLayer = e.layer;
+    baseTileErrors = 0;
+    userPickedLayer = true;
+  });
+
+  fallbackOrder.forEach((layer) => {
+    layer.on('tileload', () => {
+      if (layer === activeBaseLayer) {
+        baseTileErrors = 0;
+      }
+    });
+    layer.on('tileerror', () => {
+      if (layer !== activeBaseLayer || userPickedLayer) return;
+      baseTileErrors += 1;
+      if (baseTileErrors >= 4) {
+        failedLayers.add(layer);
+        const nextLayer = fallbackOrder.find((cand) => !failedLayers.has(cand));
+        if (nextLayer) {
+          if (map.hasLayer(layer)) map.removeLayer(layer);
+          activeBaseLayer = nextLayer;
+          baseTileErrors = 0;
+          nextLayer.addTo(map);
+        }
+      }
+    });
+  });
 
   const state = {
     vehicles: new Map(),
